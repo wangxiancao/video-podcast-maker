@@ -5,18 +5,18 @@
 
 [中文](README_CN.md)
 
-An agent skill that turns a topic into a narrated explainer video: **script → Azure TTS (SSML) → Remotion → 1080p/4K MP4**. It ships the pipeline skill `video-podcast-maker-lite` and an optional visual stage, `video-director`, which replaces lite's one-slide-per-section composition with a cue-anchored shot list.
+An agent skill that turns a topic into a narrated explainer video: **script → TTS (edge-tts by default, no API key; optional Azure SSML) → Remotion → 1080p/4K MP4**. It ships the pipeline skill `video-podcast-maker-lite` and an optional visual stage, `video-director`, which replaces lite's one-slide-per-section composition with a cue-anchored shot list.
 
 **Works with:** [Claude Code](https://claude.ai/code) · [Codex](https://openai.com/index/introducing-codex/) · [Pi](https://github.com/earendil-works/pi-coding-agent) — any coding agent that supports SKILL.md
 
 ## ✨ What it does
 
 <p align="center">
-  <img src="images/pipeline.png" width="560" alt="video-podcast-maker-lite pipeline: topic, project discovery, script with a user review gate, pronunciation pre-flight, Azure TTS producing wav, srt, timing.json and cues.json, visual composition, still audit, Studio review gate, render, delivery">
+  <img src="images/pipeline.png" width="560" alt="video-podcast-maker-lite pipeline: topic, project discovery, script with a user review gate, pronunciation pre-flight, TTS (edge-tts / Azure) producing wav, srt, timing.json and cues.json, visual composition, still audit, Studio review gate, render, delivery">
 </p>
 
 1. **Script**: a sectioned `podcast.txt` (`[SECTION:name]` markers) written to spoken-Chinese style rules, then a mandatory review gate before any audio is made.
-2. **TTS**: `scripts/tts.py` synthesizes each section with Azure, concatenates them, and writes `podcast_audio.wav`, a punctuation-anchored `podcast_audio.srt`, `timing.json` and `cues.json`. A pronunciation layer turns digits, versions and acronyms into spoken Chinese while subtitles keep the display text.
+2. **TTS**: `scripts/tts.py` synthesizes each section with `edge-tts` (default, free, no key) or Azure (`--backend azure`), concatenates them as 24 kHz mono WAV, and writes `podcast_audio.wav`, a punctuation-anchored `podcast_audio.srt`, `timing.json` and `cues.json`. A pronunciation layer turns digits, versions, acronyms and polyphones into the right spoken Chinese while subtitles keep the display text.
 3. **Visuals**: one Remotion component per video, timed from `timing.json` (audio is the master clock) with entrances anchored to `cues.json`.
 4. **Still audit and preview**: one still per section, then a Studio review gate before rendering.
 5. **Render** to MP4; optional background music and delivery extras (covers, publish info).
@@ -36,9 +36,9 @@ The skill sets `disable-model-invocation: true`, so invoke it explicitly (`/vide
 
 ## 📋 Requirements
 
-- Python 3.10+ with `pip3 install azure-cognitiveservices-speech`
-- `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` in the environment
+- Python 3.10+ with `pip3 install -U "edge-tts>=7.4.2"` (no API key needed)
 - ffmpeg, Node 18+, and one Remotion project
+- Optional Azure backend (`--backend azure`): `pip3 install azure-cognitiveservices-speech` plus `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`
 
 ## 📁 Layout
 
@@ -52,7 +52,7 @@ skills/video-podcast-maker-lite/
 │   ├── subtitles.md         # SRT packing contract, cues.json
 │   ├── packaging.md         # angle, hook, title, cover
 │   └── bgm.md               # optional background music
-└── scripts/tts.py           # Azure SSML TTS
+└── scripts/tts.py           # edge-tts (default) / Azure SSML TTS
 skills/video-director/       # optional: replaces lite Step 3 with a shot list
 ├── SKILL.md                 # shot grammar, D1-D6 workflow, layout rules
 ├── references/

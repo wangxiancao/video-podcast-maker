@@ -99,7 +99,7 @@ def test_build_ssml_style_and_rate_wrappers():
 
 
 # ---------------------------------------------------------------------------
-# merge_boundaries (punctuation re-insertion, azure ticks -> seconds)
+# merge_boundaries (punctuation re-insertion, 100ns ticks -> seconds)
 # ---------------------------------------------------------------------------
 
 def test_merge_boundaries_reinserts_punctuation():

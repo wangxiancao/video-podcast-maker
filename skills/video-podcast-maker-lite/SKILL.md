@@ -1,26 +1,27 @@
 ---
 disable-model-invocation: true
 name: video-podcast-maker-lite
-description: Minimal personal narrated-video pipeline — a topic becomes a talking-head-free explainer MP4 (1080p or 4K) via script → Azure TTS (SSML) → Remotion. Use when the user wants a narrated explainer video from a topic, or wants to iterate on one this pipeline produced. Out of scope: vertical shorts, multi-platform publishing matrices, and non-narrative video editing.
+description: Minimal personal narrated-video pipeline — a topic becomes a talking-head-free explainer MP4 (1080p or 4K) via script → TTS (edge-tts by default, no API key; optional Azure SSML) → Remotion. Use when the user wants a narrated explainer video from a topic, or wants to iterate on one this pipeline produced. Out of scope: vertical shorts, multi-platform publishing matrices, and non-narrative video editing.
 argument-hint: "[topic]"
 license: MIT
 author: Agents365-ai
 category: Content Creation
-version: 1.4.0
+version: 1.5.0
 ---
 
 # Video Podcast Maker Lite
 
-A single-purpose pipeline: **topic → narration script → Azure TTS (SSML) → Remotion → 1080p/4K MP4**. The Remotion composition is generated once against the [contract below](#composition-contract), then each later video copies the previous one.
+A single-purpose pipeline: **topic → narration script → TTS (edge-tts / Azure SSML) → Remotion → 1080p/4K MP4**. The Remotion composition is generated once against the [contract below](#composition-contract), then each later video copies the previous one.
 
 `${SKILL_DIR}` below means the directory that contains this SKILL.md. Resolve it to an absolute path before running a command; not every agent sets the variable.
 
 ## Prerequisites
 
 ```bash
-pip3 install azure-cognitiveservices-speech   # the only Python dependency
-export AZURE_SPEECH_KEY="..."      # Azure Speech resource key
-export AZURE_SPEECH_REGION="..."   # e.g. eastasia
+pip3 install -U "edge-tts>=7.4.2"   # default backend, no API key (7.3.0+ required for Sec-MS-GEC v2)
+# Optional Azure backend only:
+# pip3 install azure-cognitiveservices-speech
+# export AZURE_SPEECH_KEY="..." AZURE_SPEECH_REGION="eastasia"
 # ffmpeg + node 18+ required; one Remotion project with npm install done
 ```
 
@@ -99,11 +100,18 @@ python3 "${SKILL_DIR}/scripts/tts.py" videos/{name}/podcast.txt videos/{name}/ -
 python3 "${SKILL_DIR}/scripts/tts.py" videos/{name}/podcast.txt videos/{name}/
 ```
 
-Every run starts with a pronunciation pre-flight (polyphones in their minority reading that no dict entry covers, and model ids, identifiers and camelCase acronyms with no alias). `--check` stops there without synthesizing and exits 1 if it found a gap: fix `phonemes.json` / `aliases.json` and re-run until it exits 0. Details in [`references/pronunciation.md`](references/pronunciation.md); read it before the first TTS run of a new topic.
+Every run starts with a pronunciation pre-flight (polyphones in their minority reading that no dict entry covers, model ids, identifiers and camelCase acronyms with no alias, and on `edge` any phoneme entry that cannot be turned into spoken homophones). `--check` stops there without synthesizing and exits 1 if it found a gap: fix `phonemes.json` / `aliases.json` and re-run until it exits 0. Details in [`references/pronunciation.md`](references/pronunciation.md); read it before the first TTS run of a new topic.
 
-Produces `podcast_audio.wav`, `podcast_audio.srt`, `timing.json`, and `cues.json` (per-cue text, global frame, and `section_frame`, for aligning visual entrances). Each section is synthesized separately (one retry on failure) and concatenated, and each section's duration is read from the WAV on disk with ffprobe, so section timings are exact. Re-running prints each section's duration change; a `⚠` section moved more than 0.3 s and needs its entrances re-aligned. Subtitle breaks are punctuation-anchored; the packing rules and the SRT check are in [`references/subtitles.md`](references/subtitles.md).
+Produces `podcast_audio.wav`, `podcast_audio.srt`, `timing.json`, and `cues.json` (per-cue text, global frame, and `section_frame`, for aligning visual entrances). Each section is synthesized separately (retries on failure, with truncated streams rejected) and concatenated as 24 kHz 16-bit mono WAV, and each section's duration is read from the WAV on disk with ffprobe, so section timings are exact. Re-running prints each section's duration change; a `⚠` section moved more than 0.3 s and needs its entrances re-aligned. Subtitle breaks are punctuation-anchored; the packing rules and the SRT check are in [`references/subtitles.md`](references/subtitles.md).
 
-Knobs: `--voice` (default `zh-CN-XiaoxiaoNeural`), `--style` (`gentle` / `cheerful`; others can sound strained), `--rate` (e.g. `+5%`), `--phonemes` (whole-word pinyin dict; `~/.video-podcast-maker/phonemes.json` merged with `phonemes.json` next to the input, per-video wins), `--aliases` (display → spoken, same merge order with `aliases.json`). Env fallbacks: `TTS_VOICE` / `TTS_STYLE` / `TTS_RATE`; set them once in the shell profile for a consistent channel voice.
+Knobs:
+- `--backend`: `edge` (default; Microsoft Edge neural voices via `edge-tts`, free, no key) or `azure` (Speech SDK + SSML, needs `AZURE_SPEECH_KEY`/`AZURE_SPEECH_REGION`).
+- `--voice` (default `zh-CN-XiaoxiaoNeural`), `--rate` (e.g. `+5%`), `--pitch` (e.g. `+2Hz`), `--volume` (e.g. `-5%`).
+- `--style`: on `azure`, native SSML `<mstts:express-as>`; on `edge` (which rejects `express-as` server-side), emulated via prosody — `gentle` = `-3%` rate, `-2Hz` pitch, `-2%` volume; `cheerful` = `+3%` rate, `+3Hz` pitch. Stacked onto `--rate`/`--pitch`/`--volume` and printed at run start.
+- `--proxy`: proxy URL for `edge-tts` (also honors `HTTPS_PROXY`).
+- `--phonemes` (whole-word pinyin dict, optional `=> 同音词` override for edge; `~/.video-podcast-maker/phonemes.json` merged with `phonemes.json` next to the input, per-video wins), `--aliases` (display → spoken, same merge order with `aliases.json`).
+
+Env fallbacks: `TTS_BACKEND` / `TTS_VOICE` / `TTS_STYLE` / `TTS_RATE` / `TTS_PITCH` / `TTS_VOLUME` / `TTS_PROXY`; set them once in the shell profile for a consistent channel voice.
 
 **Drift check (every run)**: `timing.json`'s `total_duration` must match the WAV within 0.05 s:
 
@@ -223,9 +231,12 @@ Non-negotiables when generating a composition (each one is a real failure mode i
 
 ## Troubleshooting
 
-- `Azure Speech SDK is not installed` → `pip3 install azure-cognitiveservices-speech`.
-- `Set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION first` → export both env vars.
-- TTS network/auth failure → the script retries once per section; persistent `CancellationReason.Error` usually means a bad key/region or an unsupported voice/style combo.
+- `No module named 'edge_tts'` → `pip3 install -U "edge-tts>=7.4.2"`.
+- `edge-tts` 403 (`WSServerHandshakeError`) → upgrade to `edge-tts>=7.4.2` (Sec-MS-GEC v2), sync the system clock, or pass `--proxy` / set `HTTPS_PROXY` if the IP is rate-limited.
+- `edge-tts synthesis failed: ... IncompleteAudio` / `ConnectionClosedBeforeAudio` → transient drop or IP throttling; the script retries each section (3 attempts on edge), slow down or switch `--proxy` if persistent.
+- `Azure Speech SDK is not installed` → `pip3 install azure-cognitiveservices-speech` (only needed for `--backend azure`).
+- `Set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION first` → export both env vars, or omit `--backend azure` to use the default `edge` backend.
+- Azure `CancellationReason.Error` → bad key/region or an unsupported voice/style combo.
 - `ffmpeg: command not found` → `brew install ffmpeg`.
 - Video/audio duration mismatch > 0.5 s → run the Step 2 drift check; if it passes, the composition violates contract item 1 or 3.
 - `timing.json` not found in Studio/render → missing `--public-dir videos/{name}/`.

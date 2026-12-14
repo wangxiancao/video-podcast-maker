@@ -37,7 +37,7 @@ points. No rule here guarantees views.
   (硅谷101: "LLM遇到瓶颈了吗？Yann LeCun直言'路线错了'"), not topics.
 - **Speech rate**: the three Chinese-language videos run 251, 283 and 305
   Chinese characters per minute; this pipeline's 121 videos run a median of
-  214 (Azure at +5%).
+  214 (measured on Azure at +5%).
 - **Covers**: the top covers each have one large subject (a face, a logo, a
   product), 2–6 giant words, and a dark or saturated background
   ("broken.", "RETURNS", "1 BIT LLM", "本地AI 没用？", "Qwen3.6 最强越狱模型").

@@ -1,11 +1,12 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-This repository ships one skill, `skills/video-podcast-maker-lite/`: a personal narrated-explainer pipeline (script → Azure TTS → Remotion → MP4).
-
-- `SKILL.md`: the workflow, the composition contract, and the iteration rules.
-- `references/`: loaded on demand from SKILL.md. `natural-narration.md` and `script-polish.md` are the canonical script-style rules (SKILL.md carries a distilled copy; edit the references first, then mirror). `pronunciation.md`, `subtitles.md` and `bgm.md` cover TTS readings, SRT packing, and optional background music.
-- `scripts/tts.py`: the single Azure SSML TTS script (audio, SRT, `timing.json`, `cues.json`).
+This repository ships two skills:
+- `skills/video-podcast-maker-lite/`: the main narrated-explainer pipeline (script → edge-tts by default / optional Azure SSML → Remotion → MP4).
+  - `SKILL.md`: the workflow, the composition contract, and the iteration rules.
+  - `references/`: loaded on demand from SKILL.md. `natural-narration.md` and `script-polish.md` are the canonical script-style rules (SKILL.md carries a distilled copy; edit the references first, then mirror). `pronunciation.md`, `subtitles.md`, `packaging.md` and `bgm.md` cover TTS readings, SRT packing, packaging, and optional background music.
+  - `scripts/tts.py`: the single TTS script (`edge-tts` default, `--backend azure` optional; audio, SRT, `timing.json`, `cues.json`).
+- `skills/video-director/`: optional visual stage replacing lite's Step 3 with a cue-anchored shot list (`scripts/shots.py`, `templates/director.tsx`, `templates/shot_stills.mjs`).
 
 Tests live in `tests/` at the repo root. The full `video-podcast-maker` and `video-podcast-maker-nano` skills were removed on 2026-12-06; their last state is in git history before that date.
 
@@ -16,10 +17,10 @@ Use Python 3.10+.
 - `python3 skills/video-podcast-maker-lite/scripts/tts.py <podcast.txt> <out_dir> --check`: lint a script for pronunciation gaps without synthesis.
 
 ## Coding Style & Naming Conventions
-Use 4-space indentation in Python, snake_case names, and keep `tts.py` a single CLI-friendly file with stdlib plus the Azure SDK only. Keep doc steps explicit and command examples copy-pastable.
+Use 4-space indentation in Python, snake_case names, and keep `tts.py` a single CLI-friendly file with stdlib plus `edge-tts` (and the Azure SDK only on the optional `--backend azure` path). Keep doc steps explicit and command examples copy-pastable.
 
 ## Testing Guidelines
-Tests use `pytest`; name them `tests/test_*.py`. `tts.py` is loaded by file path in the tests (its module name would clash otherwise). Pure functions only: no network, no Azure calls.
+Tests use `pytest`; name them `tests/test_*.py`. `tts.py` and `shots.py` are loaded by file path in the tests (their module names would clash otherwise). Pure functions and mocked backends only: no network, no live TTS calls.
 
 ## zh-CN Script & Pronunciation Conventions
 Hard-won rules for narration scripts (`videos/{name}/podcast.txt`) and on-screen text; the full rationale lives in `skills/video-podcast-maker-lite/SKILL.md` ("Script style"):
@@ -28,7 +29,7 @@ Hard-won rules for narration scripts (`videos/{name}/podcast.txt`) and on-screen
 - Brand/term readings that can't be derived mechanically (e.g. `Qwen`→千问, `MoE`→M-O-E, `FP8`→F-P-八) go into `aliases.json` (per-video or `~/.video-podcast-maker/`), not into the script.
 - Do not use SSML `<sub alias>` for pronunciation overrides: Azure's word-boundary events for `<sub>` span raw markup and corrupt subtitles (tried, abandoned).
 - Model-name runs use digits + 顿号 (`9B Dense、35B MoE、397B MoE`) so TTS breaks cleanly.
-- When changing the pronunciation layer in `tts.py`, extend `tests/test_lite_pronounce.py` and run `pytest -q`.
+- When changing the pronunciation layer in `tts.py`, extend `tests/test_lite_pronounce.py` (and `tests/test_lite_edge.py` for the edge homophone/style layer) and run `pytest -q`.
 
 ## Commit & Pull Request Guidelines
 Use Conventional Commit style with optional scopes, e.g. `feat(tts): ...`, `fix(lite): ...`, `docs: ...`. PRs include a short summary, the affected workflow step, and test evidence (`pytest -q`, a `--check` run, or a render).

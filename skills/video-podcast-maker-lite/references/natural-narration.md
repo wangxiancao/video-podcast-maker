@@ -90,18 +90,16 @@ humanity helps — but keep it **calm and factual**, not edgy or performative
 
 ## Expressiveness markers (backend-neutral)
 
-`podcast.txt` may use two marker types; the pipeline renders or strips them per backend, and subtitles are always marker-free.
+`podcast.txt` may contain two legacy marker types; both local backends (edge / azure) strip them before synthesis, and subtitles are always marker-free.
 
-- **`[PAUSE:x]`** — pause of `x` seconds (0.01–99.99), e.g. `说完了。[PAUSE:0.8]然后呢?`
-  Rendered as SSML `<break/>` on Azure, stripped elsewhere (clamped to a natural beat).
+- **`[PAUSE:x]`** — e.g. `说完了。[PAUSE:0.8]然后呢?` Stripped on both backends (neither local path emits SSML `<break/>`). Pacing comes from sentence length and punctuation.
 - **Sound tags** — `(laughs)` `(chuckle)` `(sighs)` `(breath)` `(inhale)` `(exhale)` `(coughs)`.
-  Stripped before synthesis on every local backend (edge / azure). Other parenthesized text is left alone.
+  Stripped before synthesis. Other parenthesized text is left alone.
 
 Usage rules:
 
-- Use `[PAUSE:x]` for dramatic beats only (before a reveal, after a question). Normal pacing comes from punctuation — a script peppered with pauses reads as slow, not dramatic.
-- Don't put markers inside a sentence's clause flow; place them at sentence boundaries.
-- Polyphone fixes need no markers: `phonemes.json` entries apply automatically (SSML on Azure; edge-tts builds its own SSML so phonemes apply on azure).
+- Normal pacing comes from punctuation — prefer splitting a long sentence over inserting pause markers.
+- Polyphone fixes need no markers: `phonemes.json` entries apply automatically (SSML `<phoneme>` on Azure; spoken-layer homophone substitution on edge — see [pronunciation.md](pronunciation.md)).
 
 ---
 

@@ -1,5 +1,5 @@
-"""End-to-end tests for the lite tts.py main(): a fake Azure synthesizer
-returns word boundaries for the SPOKEN text (as the real service does) and
+"""End-to-end tests for the lite tts.py main(): a fake TTS synthesizer (edge
+and azure) returns word boundaries for the SPOKEN text (as the real service does) and
 writes real silent WAVs, so the ffmpeg concat, SRT packing, timing.json and
 cues.json paths all run. Needs ffmpeg/ffprobe on PATH.
 """
@@ -31,9 +31,9 @@ TOKEN_SEC = 0.2
 PUNCT = "，。！？、：；“”‘’…—,.!?:;/ "
 
 
-def _fake_synth(ssml, voice, part_file):
-    """Stand-in for _synth_azure_once: one boundary per spoken token."""
-    spoken = html.unescape(re.sub(r"<[^>]+>", "", ssml))
+def _fake_synth(payload, voice, part_file, *args, **kwargs):
+    """Stand-in for _synth_edge_once / _synth_azure_once: one boundary per token."""
+    spoken = html.unescape(re.sub(r"<[^>]+>", "", payload))
     tokens = re.findall(r"[A-Za-z]+|[0-9]+|[^\sA-Za-z0-9]", spoken)
     raw = []
     for i, tok in enumerate(tokens):
@@ -43,8 +43,8 @@ def _fake_synth(ssml, voice, part_file):
     with wave.open(part_file, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(16000)
-        w.writeframes(b"\x00\x00" * int(16000 * duration))
+        w.setframerate(24000)
+        w.writeframes(b"\x00\x00" * int(24000 * duration))
     return duration, raw
 
 
@@ -61,20 +61,28 @@ Qwen3.5 有 9B 和 35B 两个尺寸，都是 MoE 架构。上下文 1M token。
 """
 
 
-@pytest.fixture
-def run_main(tmp_path, monkeypatch):
-    def _run(script=SCRIPT, synth=_fake_synth):
+@pytest.fixture(params=["edge", "azure"])
+def run_main(request, tmp_path, monkeypatch):
+    backend = request.param
+
+    def _run(script=SCRIPT, synth=_fake_synth, extra_args=()):
         src = tmp_path / "podcast.txt"
         src.write_text(script, encoding="utf-8")
         out = tmp_path / "out"
+        def _edge_adapter(payload, voice, rate, pitch, volume, part_file, proxy=None):
+            return synth(payload, voice, part_file)
+
+        monkeypatch.setattr(lite_tts, "_synth_edge_once", _edge_adapter)
         monkeypatch.setattr(lite_tts, "_synth_azure_once", synth)
         monkeypatch.setenv("HOME", str(tmp_path))  # no global dicts
-        monkeypatch.setattr(sys, "argv", ["tts.py", str(src), str(out)])
+        monkeypatch.setattr(
+            sys, "argv", ["tts.py", str(src), str(out), "--backend", backend, *extra_args])
         assert lite_tts.main() == 0
         srt = (out / "podcast_audio.srt").read_text(encoding="utf-8")
         timing = json.loads((out / "timing.json").read_text(encoding="utf-8"))
         cues = json.loads((out / "cues.json").read_text(encoding="utf-8"))
         return srt, timing, cues
+    _run.backend = backend
     return _run
 
 
@@ -151,11 +159,11 @@ def test_check_exits_nonzero_on_gaps_and_zero_when_clean(tmp_path, monkeypatch, 
 def test_synthesis_retries_a_section_once(run_main, monkeypatch):
     calls = {"n": 0}
 
-    def flaky(ssml, voice, part_file):
+    def flaky(payload, voice, part_file, *args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("Azure synthesis failed: transient")
-        return _fake_synth(ssml, voice, part_file)
+            raise RuntimeError("TTS synthesis failed: transient")
+        return _fake_synth(payload, voice, part_file)
 
     monkeypatch.setattr(lite_tts.time, "sleep", lambda _s: None)
     run_main(synth=flaky)
@@ -163,13 +171,17 @@ def test_synthesis_retries_a_section_once(run_main, monkeypatch):
 
 
 @needs_ffmpeg
-def test_synthesis_gives_up_after_one_retry(run_main, monkeypatch):
-    def broken(ssml, voice, part_file):
-        raise RuntimeError("Azure synthesis failed: down")
+def test_synthesis_gives_up_after_max_retries(run_main, monkeypatch):
+    calls = {"n": 0}
+
+    def broken(payload, voice, part_file, *args, **kwargs):
+        calls["n"] += 1
+        raise RuntimeError("TTS synthesis failed: down")
 
     monkeypatch.setattr(lite_tts.time, "sleep", lambda _s: None)
     with pytest.raises(RuntimeError, match="down"):
         run_main(synth=broken)
+    assert calls["n"] == (3 if run_main.backend == "edge" else 2)
 
 
 @needs_ffmpeg

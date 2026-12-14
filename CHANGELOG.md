@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (lite 1.5.0)
+
+`edge-tts` is now the default TTS backend: no Azure key required, with full parity for pronunciation, subtitles and timings.
+
+### Added
+
+- **`--backend edge` (default)** via `edge-tts>=7.4.2` (Sec-MS-GEC v2, built-in chunk retries, `IncompleteAudio` detection). Streams 24 kHz MP3 + 100 ns `WordBoundary` ticks and transcodes each section to 24 kHz 16-bit mono WAV via ffmpeg. `--backend azure` remains available as an opt-in (`AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION` only needed there).
+- **Spoken-layer polyphone homophones for edge.** Edge rejects SSML `<phoneme>` server-side, so `phonemes.json` entries (tone marks or digits) are resolved through `SYLLABLE_HOMOPHONES` (or an explicit `"pinyin => 同音词"` override) into homophones in the spoken layer only (`命令行` → `命令航`), and `map_boundaries_to_display()` restores the original word in SRT/cues. `--check` flags unresolved entries.
+- **`--pitch`, `--volume`, `--proxy`** (env `TTS_PITCH` / `TTS_VOLUME` / `TTS_PROXY`, plus `TTS_BACKEND`). On edge, `--style gentle|cheerful` is emulated by stacking prosody deltas (`rate`/`pitch`/`volume`) and printed at run start; unknown styles and malformed prosody values fail fast.
+- **Truncation guard**: a section whose last word boundary ends >2 s before its WAV duration, or returns no word boundaries, is rejected and retried (3 attempts on edge, 2 on azure). Azure output is pinned to 24 kHz 16-bit mono PCM to match edge.
+- **`tests/test_lite_edge.py`** and dual-backend (`edge` + `azure`) parametrization of `tests/test_lite_pipeline.py`; `行` added to `_CN_QWORDS` (`10 行` → 十行).
+
+### Fixed
+
+- `references/pronunciation.md` constant name (`_CN_QWORDS`) and `references/natural-narration.md` `[PAUSE:x]` description aligned with the code; `AGENTS.md` updated for `video-director` and the new TTS dependency.
+- Pipeline diagrams (`images/pipeline.drawio` / `pipeline-cn.drawio` and their PNGs, including the embedded editable XML) and remaining code/test comments updated from "Azure SSML / one retry" to `edge-tts` default with automatic retry.
+
 ## Unreleased (video-director 0.2.0)
 
 New optional skill `skills/video-director`. It replaces only lite's Step 3 (compose visuals): one composed screen per section becomes a list of 2-6 s shots anchored to subtitle cues, cut together in Remotion. Script, TTS, Studio gate and render stay in lite. Piloted on one full 3m52s episode (36 shots).

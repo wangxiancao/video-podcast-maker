@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Video Podcast Maker Lite TTS: script -> Azure TTS (SSML) -> audio + SRT + timing.
+"""Video Podcast Maker Lite TTS: script -> edge-tts (default, no key) or Azure
+Speech (SSML, optional) -> audio + SRT + timing.
 
-Single file, Azure only, no extra skills. One section per synthesis (SSML),
-concatenated with ffmpeg, so section timings are exact by construction.
+Single file, no extra skills. One section per synthesis, concatenated with
+ffmpeg, so section timings are exact by construction.
 
 Usage:
-  python3 tts.py <podcast.txt> <output_dir> [--voice V] [--style S] [--rate R]
-                 [--phonemes FILE] [--aliases FILE] [--check]
+  python3 tts.py <podcast.txt> <output_dir> [--backend edge|azure]
+                 [--voice V] [--style S] [--rate R] [--pitch P] [--volume V]
+                 [--proxy URL] [--phonemes FILE] [--aliases FILE] [--check]
 
 Output: podcast_audio.wav, podcast_audio.srt, timing.json, cues.json.
-Env fallbacks: TTS_VOICE / TTS_STYLE / TTS_RATE.
+Env fallbacks: TTS_BACKEND / TTS_VOICE / TTS_STYLE / TTS_RATE / TTS_PITCH /
+TTS_VOLUME / TTS_PROXY.
 """
 import argparse
 import json
@@ -96,11 +99,11 @@ LETTER_WORD_ALIASES = {
 }
 
 # Quantifier words glued to a spoken number ("10 倍" -> 十倍, "57 分" ->
-# 五十七分, "0.045 美元" -> 零点零四五美元) so Azure keeps the number and its
+# 五十七分, "0.045 美元" -> 零点零四五美元) so the TTS keeps the number and its
 # quantifier in one unit instead of pausing. Longest word matches first.
 _CN_QWORDS = (
     "美元", "小时", "分钟", "公斤", "公里", "万人", "亿人", "百万", "千万",
-    "倍", "个", "层", "名", "分", "秒", "天", "月", "年", "岁", "元", "万",
+    "倍", "个", "层", "名", "分", "秒", "天", "月", "年", "岁", "元", "万", "行",
     "亿", "点", "份", "位", "次", "条", "张", "件", "台", "只", "本", "套",
     "架", "批", "轮", "项", "组", "段", "页", "版", "款",
 )
@@ -121,19 +124,38 @@ def _mixed_token_to_spoken(token):
 _MIXED_TOKEN_RE = re.compile(r"[A-Za-z]*[0-9]+(?:\.[0-9]+)?[A-Za-z]*")
 
 
-def pronounce(text, alias_dict=None):
+def pronounce(text, alias_dict=None, homophones=None):
     """Convert display text to the SPOKEN layer.
+
+    `homophones` maps whole words to same-reading Chinese homophones (used on
+    the edge backend, which rejects SSML <phoneme> tags). Substitutions are
+    recorded in `pairs` so map_boundaries_to_display() restores the original
+    word in subtitles.
 
     Returns (spoken_text, pairs) where pairs is an ordered list of
     (spoken, display) for map_boundaries_to_display().
     """
     alias_dict = alias_dict if alias_dict is not None else PRONUNCIATION_ALIASES
     aliases = sorted(alias_dict, key=len, reverse=True)
+    hom_words = sorted((homophones or {}), key=len, reverse=True)
     pairs = []
     out = []
     i = 0
     while i < len(text):
         ch = text[i]
+        hom_hit = False
+        if not ch.isascii():
+            for w in hom_words:
+                if text.startswith(w, i):
+                    hom = homophones[w]
+                    if hom != w:
+                        out.append(hom)
+                        pairs.append((hom, w))
+                        i += len(w)
+                        hom_hit = True
+                    break
+            if hom_hit:
+                continue
         if ch.isascii() and ch.isalnum():
             hit = False
             for d in aliases:
@@ -152,7 +174,7 @@ def pronounce(text, alias_dict=None):
                 spoken = _mixed_token_to_spoken(token)
                 end = m.end()
                 # Glue a directly-following quantifier word to a spoken number
-                # so Azure reads 十倍 as one unit instead of inserting a pause
+                # so the TTS reads 十倍 as one unit instead of inserting a pause
                 # between the number word and its quantifier.
                 if end < len(text) and spoken and spoken[-1] in _CN_NUM_CHARS:
                     j = end
@@ -184,7 +206,7 @@ def map_boundaries_to_display(word_boundaries, pairs):
 
     `pairs` is the ordered (spoken, display) list from pronounce(). The spoken
     forms are located sequentially in a space-stripped view of the boundary
-    stream (Azure drops the spaces of letter aliases); each match becomes one
+    stream (the TTS drops the spaces of letter aliases); each match becomes one
     display-text boundary spanning the matched run, timing split
     proportionally. Unmatched pairs are left as spoken.
     """
@@ -286,6 +308,150 @@ def pinyin_to_sapi(pinyin):
     return " ".join(out)
 
 
+# Common, TTS-safe Chinese characters keyed by normalized syllable (base + tone,
+# v = ü). Used to give edge-tts the exact syllables of a phonemes.json entry
+# without SSML <phoneme>: 命令行 (mìng lìng háng) -> 命令航 -> subtitles map back
+# to 命令行. Syllables not listed keep their original character, so a word only
+# needs its polyphonic characters covered here (or an explicit '=>' override).
+SYLLABLE_HOMOPHONES = {
+    "bai3": "百", "ban1": "班", "bei1": "杯", "ben3": "本", "bi3": "比",
+    "bi4": "必", "bian4": "变", "bie2": "别", "bing4": "并", "bu3": "补",
+    "bu4": "部", "cai2": "材", "ce4": "测", "cha1": "差", "cha2": "茶",
+    "cha4": "岔", "chai1": "拆", "chang2": "常", "che1": "车", "chen2": "沉",
+    "cheng2": "成", "chi1": "吃", "chong1": "充", "chong2": "虫",
+    "chu1": "出", "chu3": "储", "chu4": "处", "chuang1": "窗", "ci3": "此",
+    "ci4": "次", "cuo4": "错", "da1": "答", "da3": "打", "da4": "大",
+    "dai4": "代", "dan1": "单", "dan4": "但", "dang1": "当", "dang4": "当",
+    "dao3": "导", "dao4": "道", "de5": "的", "dian1": "颠", "dian3": "点",
+    "diao4": "掉", "dong4": "动", "du4": "度", "duan3": "短", "duan4": "断",
+    "dui4": "对", "dun4": "顿", "duo1": "多", "fa1": "发", "fan3": "反",
+    "fang3": "仿", "fang4": "放", "fen1": "分", "fen4": "份", "fu4": "复",
+    "gai1": "该", "gan1": "干", "gan4": "干", "gao4": "告", "ge2": "格",
+    "ge4": "个", "gong1": "工", "gong4": "供", "guan1": "关", "guan4": "灌",
+    "gui1": "归", "hang2": "航", "hao3": "好", "he2": "何", "heng2": "衡", "hu1": "乎",
+    "hu2": "胡", "hua2": "滑", "hua4": "画", "huai2": "怀", "huan2": "环",
+    "huan4": "换", "huang2": "黄", "hui4": "会", "huo2": "活", "ji1": "机",
+    "ji2": "集", "ji3": "几", "ji4": "记", "jia1": "家", "jia3": "假",
+    "jia4": "价", "jian1": "间", "jian4": "建", "jiang3": "奖", "jiao1": "教",
+    "jiao4": "叫", "jie2": "节", "jin4": "进", "jing4": "境", "jiu3": "九",
+    "ju4": "距", "jue2": "绝", "kai1": "开", "ka3": "卡", "kou3": "口",
+    "kuai4": "块", "kuan3": "款", "lei4": "类", "li3": "理", "li4": "力",
+    "lian4": "练", "liang2": "良", "liang4": "量", "lie4": "列", "ling4": "令",
+    "liu2": "流", "lu4": "路", "lv3": "旅", "ma3": "马", "mao4": "帽",
+    "ming2": "明", "ming4": "命", "mo2": "模", "mu2": "模", "nian2": "年",
+    "ni3": "拟", "pai1": "拍", "pai2": "排", "pian1": "篇", "pian4": "片",
+    "pin2": "频", "qi1": "期", "qi2": "其", "qi3": "起", "qi4": "器",
+    "qia3": "卡", "qian1": "千", "qin2": "琴", "qing2": "情", "qing3": "请",
+    "qing4": "庆", "qu1": "区", "qu3": "取", "quan2": "全", "ran2": "然",
+    "ren4": "认", "ri4": "日", "ru2": "如", "san1": "三", "san4": "散",
+    "shan4": "善", "shang4": "上", "shao3": "少", "she4": "设", "shen1": "深",
+    "shen4": "慎", "sheng1": "生", "sheng3": "省", "shi1": "施", "shi2": "时",
+    "shi3": "使", "shi4": "是", "shou4": "受", "shu1": "书", "shu3": "属",
+    "shu4": "数", "shui4": "睡", "shun4": "顺", "shuo1": "说", "si4": "四",
+    "song4": "送", "suan4": "算", "sui2": "随", "suo3": "所", "ta1": "它",
+    "tai4": "太", "tan2": "谈", "tang2": "堂", "te4": "特", "ti2": "题",
+    "tian1": "天", "tiao2": "条", "ting1": "听", "tong2": "同", "tong3": "统",
+    "tou2": "头", "tu1": "推", "tui1": "推", "tui4": "退", "tuo3": "妥",
+    "wa1": "挖", "wai4": "外", "wan2": "完", "wan3": "晚", "wang3": "网",
+    "wei1": "危", "wei2": "为", "wei3": "伟", "wei4": "位", "wen2": "文",
+    "wen3": "稳", "wen4": "问", "wo3": "我", "wu2": "无", "wu3": "五",
+    "xi1": "西", "xi2": "习", "xi3": "洗", "xi4": "细", "xia4": "下",
+    "xian1": "先", "xian3": "显", "xian4": "线", "xiang1": "相",
+    "xiang3": "想", "xiang4": "向", "xiao3": "小", "xiao4": "校",
+    "xin1": "新", "xin4": "信", "xing2": "形", "xing4": "性", "xiong2": "雄",
+    "xiu1": "修", "xiu4": "秀", "xu1": "需", "xu2": "徐", "xu3": "许",
+    "xu4": "序", "xuan2": "旋", "xue2": "学", "xun4": "训", "ya1": "压",
+    "yan2": "言", "yang1": "央", "yang2": "羊", "yang3": "养", "yang4": "样",
+    "yao4": "要", "ye3": "也", "ye4": "业", "yi1": "一", "yi2": "移",
+    "yi3": "以", "yi4": "亿", "yin1": "因", "yin2": "银", "yin3": "引",
+    "yin4": "印", "ying1": "应", "ying2": "营", "ying3": "影", "ying4": "映",
+    "yong1": "拥", "yong3": "永", "yong4": "用", "you1": "优", "you2": "由",
+    "you3": "有", "you4": "又", "yu2": "鱼", "yu3": "与", "yu4": "育",
+    "yuan2": "原", "yuan3": "远", "yuan4": "院", "yue4": "月", "yun2": "云",
+    "yun4": "运", "zai4": "在", "zao4": "燥", "ze2": "则", "zen3": "怎",
+    "zeng1": "增", "zha1": "扎", "zhan3": "展", "zhang3": "掌", "zhang4": "丈",
+    "zhao4": "照", "zhe2": "折", "zhe4": "这", "zhen1": "真", "zhen4": "阵",
+    "zheng1": "争", "zheng3": "整", "zheng4": "正", "zhi1": "之", "zhi2": "直",
+    "zhi3": "只", "zhi4": "置", "zhong1": "中", "zhong3": "肿", "zhong4": "众",
+    "zhou1": "周", "zhu1": "朱", "zhu2": "竹", "zhu3": "主", "zhu4": "注",
+    "zhua1": "抓", "zhuan3": "转", "zhuan4": "转", "zhuang1": "装",
+    "zhuo2": "酌", "zi1": "资", "zi3": "子", "zi4": "自", "zong1": "宗",
+    "zong3": "总", "zou3": "走", "zu2": "足", "zu3": "组", "zui4": "最",
+    "zun1": "尊", "zuo2": "昨", "zuo3": "左", "zuo4": "做",
+}
+
+
+def normalize_pinyin_syllable(syl):
+    """'háng' / 'hang2' / 'hang' -> 'hang2' / 'hang5' (ü -> v; 0 = neutral)."""
+    syl = syl.strip().lower()
+    if not syl:
+        return None
+    tone = "5"
+    if syl[-1].isdigit():
+        if syl[-1] not in "012345":
+            return None
+        tone = "5" if syl[-1] == "0" else syl[-1]
+        syl = syl[:-1]
+    plain = []
+    for ch in syl:
+        if ch in _TONE_MAP:
+            b, t = _TONE_MAP[ch]
+            plain.append(b)
+            tone = str(t)
+        elif ch == "ü":
+            plain.append("v")
+        elif "a" <= ch <= "z":
+            plain.append(ch)
+        else:
+            return None
+    return "".join(plain) + tone
+
+
+def parse_phoneme_value(value):
+    """'mìng lìng háng' or 'mìng lìng háng => 命令航' -> (pinyin, homophone|None).
+
+    Falsy or 'off' values return (None, None).
+    """
+    if not value or str(value).strip().lower() == "off":
+        return None, None
+    raw = str(value)
+    if "=>" in raw:
+        py, hom = raw.split("=>", 1)
+        if not hom.strip():
+            raise ValueError(f"empty homophone after '=>' in phoneme entry: {raw!r}")
+        return py.strip(), hom.strip()
+    return raw.strip(), None
+
+
+def build_homophone_map(phoneme_dict):
+    """Resolve phoneme-dict entries to spoken-layer homophones for edge-tts.
+
+    Returns (homophones, unresolved): `homophones` maps display word -> spoken
+    homophone; `unresolved` lists words whose value has no '=>' override and
+    cannot be aligned syllable-by-syllable (e.g. Latin words like Qwen).
+    """
+    homophones = {}
+    unresolved = set()
+    for word, value in phoneme_dict.items():
+        pinyin, explicit = parse_phoneme_value(value)
+        if pinyin is None:
+            continue
+        if explicit:
+            homophones[word] = explicit
+            continue
+        syllables = [normalize_pinyin_syllable(s) for s in pinyin.split()]
+        if any(s is None for s in syllables):
+            unresolved.add(word)
+            continue
+        if len(word) == len(syllables) and all("\u4e00" <= c <= "\u9fff" for c in word):
+            homophones[word] = "".join(
+                SYLLABLE_HOMOPHONES.get(s, ch) for ch, s in zip(word, syllables)
+            )
+        else:
+            unresolved.add(word)
+    return homophones, unresolved
+
+
 def apply_phonemes(text, phoneme_dict):
     """Wrap multi-character dict words in <phoneme alphabet="sapi"> tags.
 
@@ -300,11 +466,11 @@ def apply_phonemes(text, phoneme_dict):
     for i, word in enumerate(sorted_words):
         if word not in result:
             continue
-        val = phoneme_dict[word]
-        if not val or str(val).strip().lower() == "off":
+        pinyin, _hom = parse_phoneme_value(phoneme_dict[word])
+        if pinyin is None:
             continue
         placeholder = f"__PH_{i}__"
-        placeholders[placeholder] = (word, val)
+        placeholders[placeholder] = (word, pinyin)
         result = result.replace(word, placeholder)
     for placeholder, (word, pinyin) in placeholders.items():
         ph = pinyin_to_sapi(pinyin)
@@ -371,7 +537,7 @@ def load_aliases(input_path, explicit=None):
 # Pre-flight lint (runs on every invocation; --check stops after it)
 # ---------------------------------------------------------------------------
 
-# Shapes where the polyphone takes its minority reading and Azure tends to pick
+# Shapes where the polyphone takes its minority reading and the TTS tends to pick
 # the majority one. A hit is reported unless a whole-word phoneme-dict entry
 # already covers that character. (pattern, polyphone, reading to put in the dict)
 POLYPHONE_SHAPES = (
@@ -440,9 +606,10 @@ def alias_findings(text, alias_dict):
     return findings
 
 
-def preflight(sections, phoneme_dict, alias_dict):
-    """Print polyphone and alias gaps per section; return the number found."""
+def preflight(sections, phoneme_dict, alias_dict, unresolved_homophones=None):
+    """Print polyphone, alias and edge-homophone gaps per section; return count."""
     total = 0
+    unresolved = unresolved_homophones or set()
     for sec in sections:
         poly = polyphone_findings(sec["text"], phoneme_dict)
         alias = alias_findings(sec["text"], alias_dict)
@@ -451,8 +618,67 @@ def preflight(sections, phoneme_dict, alias_dict):
                   f" → phonemes.json 加整词条目")
         for token, reason in alias:
             print(f"  ⚠ [{sec['name']}] {token}（{reason}）没有读法 → aliases.json 加条目")
-        total += len(poly) + len(alias)
+        hom_gaps = [
+            w for w in sorted(unresolved)
+            if w in sec["text"] and not any(w.startswith(a) for a in alias_dict)
+        ]
+        for w in hom_gaps:
+            print(f"  ⚠ [{sec['name']}] 词条 {w} 无法自动推导同音字（edge 后端不支持 <phoneme>）"
+                  f" → phonemes.json 改为 \"拼音 => 同音词\"")
+        total += len(poly) + len(alias) + len(hom_gaps)
     return total
+
+
+# ---------------------------------------------------------------------------
+# Prosody validation & edge style emulation (no <mstts:express-as> on Edge)
+# ---------------------------------------------------------------------------
+
+STYLE_PROSODY = {
+    # style: (rate_pct_delta, pitch_hz_delta, volume_pct_delta)
+    "gentle": (-3, -2, -2),
+    "cheerful": (3, 3, 0),
+}
+
+
+def _parse_signed(value, unit, name):
+    m = re.fullmatch(rf"([+-])(\d+){re.escape(unit)}", str(value))
+    if not m:
+        raise ValueError(f"Invalid {name} '{value}' (expected e.g. '+5{unit}' or '-3{unit}')")
+    n = int(m.group(2)) * (1 if m.group(1) == "+" else -1)
+    return n
+
+
+def _fmt_pct(n):
+    return f"{n:+d}%"
+
+
+def _fmt_hz(n):
+    return f"{n:+d}Hz"
+
+
+def resolve_prosody(backend, style, rate, pitch="+0Hz", volume="+0%"):
+    """Validate prosody params and fold `style` into them on the edge backend.
+
+    Returns (rate, pitch, volume, note). On azure, `style` stays an SSML
+    <mstts:express-as> attribute and the prosody params pass through unchanged.
+    """
+    rate_n = _parse_signed(rate, "%", "rate")
+    pitch_n = _parse_signed(pitch, "Hz", "pitch")
+    vol_n = _parse_signed(volume, "%", "volume")
+    note = ""
+    if backend == "edge" and style:
+        if style not in STYLE_PROSODY:
+            raise ValueError(
+                f"Unsupported style '{style}' for edge backend; "
+                f"choose from {', '.join(sorted(STYLE_PROSODY))} (or leave --style empty)"
+            )
+        dr, dp, dv = STYLE_PROSODY[style]
+        note = (f"style={style} ({dr:+d}% rate, {dp:+d}Hz pitch, {dv:+d}% volume "
+                f"applied via prosody)")
+        rate_n += dr
+        pitch_n += dp
+        vol_n += dv
+    return _fmt_pct(rate_n), _fmt_hz(pitch_n), _fmt_pct(vol_n), note
 
 
 def diff_timing(old, new, threshold=0.3):
@@ -557,7 +783,7 @@ def build_ssml(text, voice, style=None, rate=None, phonemes=None):
 
 
 def merge_boundaries(text, raw, base_offset=0.0):
-    """Reinsert punctuation between Azure word-boundary tokens.
+    """Reinsert punctuation between TTS word-boundary tokens.
 
     `raw` is the backend's token list in 100ns ticks ({offset, duration,
     text}); tokens already carrying punctuation pass through as-is. Missing
@@ -598,14 +824,14 @@ OVERFLOW = 30        # past this, look ahead for the next break point ...
 LOOKAHEAD = 14       # ... at most this many chars away, else hard-break here
 
 # MiniMax sound tags ([PAUSE:x] / (chuckle) etc) may survive in scripts written
-# for a MiniMax voice; on the Azure path they are not expressiveness — strip them before
-# synthesis so they never reach the SSML text or the subtitles.
+# for a MiniMax voice; neither local backend turns them into audio — strip them
+# before synthesis so they never reach the TTS text or the subtitles.
 _SOUND_TAG_RE = re.compile(r"\((?:laughs|chuckle|sighs|breath|inhale|exhale|coughs)\)")
 _PAUSE_RE = re.compile(r"\[PAUSE:[\d.]+\]")
 
 
 def strip_markers(text):
-    """Remove [PAUSE:x] and (sound) markers (Azure has no use for them)."""
+    """Remove [PAUSE:x] and (sound) markers before synthesis."""
     return _SOUND_TAG_RE.sub("", _PAUSE_RE.sub("", text))
 
 
@@ -736,8 +962,64 @@ def build_timing(sections, durations, total_duration):
 
 
 # ---------------------------------------------------------------------------
-# CLI: Azure synthesis per section, ffmpeg concat, SRT/timing/cues output
+# CLI: per-section synthesis (edge-tts default / Azure optional), concat, SRT
 # ---------------------------------------------------------------------------
+
+def _synth_edge_once(spoken, voice, rate, pitch, volume, part_file, proxy=None):
+    """Synthesize one section via edge-tts (free, no API key).
+
+    Returns (wav_duration, raw_100ns_boundaries). edge-tts streams 24 kHz CBR
+    MP3 + WordBoundary metadata (already in 100 ns ticks); the MP3 is decoded
+    to 24 kHz 16-bit mono PCM WAV so ffprobe and `concat -c copy` work exactly
+    as on the Azure path. Raises RuntimeError on any failure, including a
+    truncated stream, so the caller retries the whole section cleanly.
+    """
+    import edge_tts
+
+    mp3_file = part_file + ".mp3"
+    boundaries = []
+    try:
+        if os.path.exists(mp3_file):
+            os.remove(mp3_file)
+        comm = edge_tts.Communicate(
+            spoken, voice, rate=rate, pitch=pitch, volume=volume,
+            boundary="WordBoundary", proxy=proxy, max_retries=2, retry_delay=1.0,
+        )
+        with open(mp3_file, "wb") as f:
+            for chunk in comm.stream_sync():
+                if chunk["type"] == "audio":
+                    f.write(chunk["data"])
+                elif chunk["type"] == "WordBoundary":
+                    boundaries.append({
+                        "offset": chunk["offset"],
+                        "duration": chunk["duration"],
+                        "text": chunk["text"],
+                    })
+        if not os.path.exists(mp3_file) or os.path.getsize(mp3_file) == 0:
+            raise RuntimeError("edge-tts returned no audio")
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-i", mp3_file, "-ar", "24000", "-ac", "1",
+             "-c:a", "pcm_s16le", part_file],
+            capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg MP3->WAV failed: {proc.stderr.strip()[-300:]}")
+        duration = probe_duration(part_file)
+        if not boundaries:
+            raise RuntimeError("edge-tts returned no word boundaries")
+        last_end = (boundaries[-1]["offset"] + boundaries[-1]["duration"]) / 1e7
+        if duration - last_end > 2.0:
+            raise RuntimeError(
+                f"edge-tts audio looks truncated: last word ends at {last_end:.2f}s "
+                f"but WAV is {duration:.2f}s")
+        return duration, boundaries
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"edge-tts synthesis failed: {exc}") from exc
+    finally:
+        if os.path.exists(mp3_file):
+            os.remove(mp3_file)
+
 
 def _synth_azure_once(ssml, voice, part_file):
     """Synthesize one section; returns (wav_duration, raw_100ns_boundaries)."""
@@ -749,6 +1031,8 @@ def _synth_azure_once(ssml, voice, part_file):
         sys.exit("Set AZURE_SPEECH_KEY and AZURE_SPEECH_REGION first")
     config = speechsdk.SpeechConfig(subscription=key, region=region)
     config.SpeechSynthesisVoiceName = voice
+    config.set_speech_synthesis_output_format(
+        speechsdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm)
     audio = speechsdk.audio.AudioOutputConfig(filename=part_file)
     synth = speechsdk.SpeechSynthesizer(speech_config=config, audio_config=audio)
     boundaries = []
@@ -790,59 +1074,97 @@ def probe_duration(path):
     return duration
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", help="podcast.txt path")
     ap.add_argument("output_dir", help="where to write wav/srt/timing.json/cues.json")
+    ap.add_argument("--backend", choices=("edge", "azure"),
+                    default=os.environ.get("TTS_BACKEND", "edge"),
+                    help="edge (default, free, no key) or azure (needs AZURE_SPEECH_KEY/REGION)")
     ap.add_argument("--voice", default=os.environ.get("TTS_VOICE", "zh-CN-XiaoxiaoNeural"))
-    ap.add_argument("--style", default=os.environ.get("TTS_STYLE", ""))
+    ap.add_argument("--style", default=os.environ.get("TTS_STYLE", ""),
+                    help="azure: SSML express-as style; edge: prosody-emulated (gentle/cheerful)")
     ap.add_argument("--rate", default=os.environ.get("TTS_RATE", "+0%"))
+    ap.add_argument("--pitch", default=os.environ.get("TTS_PITCH", "+0Hz"))
+    ap.add_argument("--volume", default=os.environ.get("TTS_VOLUME", "+0%"))
+    ap.add_argument("--proxy", default=os.environ.get("TTS_PROXY") or None,
+                    help="proxy URL for edge-tts (also honors HTTPS_PROXY)")
     ap.add_argument("--phonemes", help="explicit phoneme dict (replaces project-level)")
     ap.add_argument("--aliases", help="explicit alias dict (replaces project-level)")
     ap.add_argument("--check", action="store_true", help="lint only — no synthesis")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    try:
+        rate, pitch, volume, style_note = resolve_prosody(
+            args.backend, args.style, args.rate, args.pitch, args.volume)
+    except ValueError as exc:
+        sys.exit(f"Error: {exc}")
 
     with open(args.input, encoding="utf-8") as f:
         script = f.read()
-    sections = parse_sections(script)
-    phoneme_dict = load_phoneme_dict(args.input, args.phonemes)
-    alias_dict = load_aliases(args.input, args.aliases)
+    try:
+        sections = parse_sections(script)
+        phoneme_dict = load_phoneme_dict(args.input, args.phonemes)
+        alias_dict = load_aliases(args.input, args.aliases)
+        if args.backend == "edge":
+            homophones, unresolved = build_homophone_map(phoneme_dict)
+        else:
+            homophones, unresolved = {}, set()
+    except ValueError as exc:
+        sys.exit(f"Error: {exc}")
     merged_aliases = {**PRONUNCIATION_ALIASES, **alias_dict}
 
+    prosody = f"rate={rate} pitch={pitch} volume={volume}"
+    if style_note:
+        prosody += f" [{style_note}]"
+    elif args.style:
+        prosody += f" style={args.style}"
+    print(f"Backend: {args.backend} | voice={args.voice} | {prosody}")
     print(f"Sections: {len(sections)} ({', '.join(s['name'] for s in sections)})")
-    found = preflight(sections, phoneme_dict, merged_aliases)
+    found = preflight(sections, phoneme_dict, merged_aliases, unresolved)
     print(f"Pre-flight: {found} pronunciation gap(s)" if found else "Pre-flight: clean")
     if args.check:
         print("Lint mode: no synthesis.")
         return 1 if found else 0
+    if found:
+        print("⚠ Pre-flight found gaps; synthesizing anyway (run --check to lint only).")
 
     os.makedirs(args.output_dir, exist_ok=True)
     part_files = []
     all_boundaries = []
     accumulated = 0.0
     durations = []
+    max_attempts = 3 if args.backend == "edge" else 2
 
     for i, sec in enumerate(sections):
         sat_text = strip_markers(sec["text"])
-        spoken, pairs = pronounce(sat_text, merged_aliases)
-        ssml = build_ssml(spoken, args.voice, style=args.style or None,
-                          rate=args.rate, phonemes=phoneme_dict)
+        spoken, pairs = pronounce(sat_text, merged_aliases, homophones)
+        if args.backend == "azure":
+            payload = build_ssml(spoken, args.voice, style=args.style or None,
+                                 rate=rate, phonemes=phoneme_dict)
+        else:
+            payload = spoken
         part_file = os.path.join(args.output_dir, f"part_{i}.wav")
         part_files.append(part_file)
-        for attempt in (1, 2):
+        for attempt in range(1, max_attempts + 1):
             try:
-                seg_dur, raw = _synth_azure_once(ssml, args.voice, part_file)
+                if args.backend == "azure":
+                    seg_dur, raw = _synth_azure_once(payload, args.voice, part_file)
+                else:
+                    seg_dur, raw = _synth_edge_once(
+                        payload, args.voice, rate, pitch, volume, part_file,
+                        proxy=args.proxy)
                 break
             except RuntimeError as exc:
-                if attempt == 2:
+                if attempt == max_attempts:
                     raise
-                print(f"  ↻ {sec['name']}: {exc} — retrying once")
-                time.sleep(2)
+                print(f"  ↻ {sec['name']}: {exc} — retrying ({attempt}/{max_attempts - 1})")
+                time.sleep(2 * attempt)
         print(f"  ✓ {sec['name']} ({len(sec['text'])} chars, {seg_dur:.1f}s)")
-        # Align against the SPOKEN text: Azure's boundaries follow what was
-        # synthesized (十倍, 千问), not the display text (10 倍, Qwen). Feeding
-        # the display text here dumped it as fake punctuation and duplicated
-        # every cue that contained a number or alias.
+        # Align against the SPOKEN text: the TTS boundaries follow what was
+        # synthesized (十倍, 千问, 命令航), not the display text (10 倍, Qwen,
+        # 命令行). Feeding the display text here dumped it as fake punctuation
+        # and duplicated every cue that contained a number, alias or homophone.
         merged = map_boundaries_to_display(
             merge_boundaries(spoken, raw, base_offset=accumulated), pairs)
         all_boundaries.extend(merged)

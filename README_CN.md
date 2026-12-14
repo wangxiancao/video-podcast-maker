@@ -5,18 +5,18 @@
 
 [English](README.md)
 
-一个把选题做成解说视频的 agent skill：**脚本 → Azure TTS（SSML）→ Remotion → 1080p/4K MP4**。仓库包含主流程 skill `video-podcast-maker-lite`，以及可选的画面环节 `video-director`：用按字幕锚定的镜头表，替代 lite 的“每节一张幻灯片”。
+一个把选题做成解说视频的 agent skill：**脚本 → TTS（默认 edge-tts，免 API Key；可选 Azure SSML）→ Remotion → 1080p/4K MP4**。仓库包含主流程 skill `video-podcast-maker-lite`，以及可选的画面环节 `video-director`：用按字幕锚定的镜头表，替代 lite 的“每节一张幻灯片”。
 
 **适用于：** [Claude Code](https://claude.ai/code) · [Codex](https://openai.com/index/introducing-codex/) · [Pi](https://github.com/earendil-works/pi-coding-agent)，以及任何支持 SKILL.md 的编程 agent
 
 ## ✨ 流程
 
 <p align="center">
-  <img src="images/pipeline-cn.png" width="560" alt="video-podcast-maker-lite 流程图：选题、项目发现、写稿与用户审稿关、读音预检、Azure TTS 产出 wav/srt/timing.json/cues.json、画面合成、静帧检查、Studio 审阅关、渲染、交付">
+  <img src="images/pipeline-cn.png" width="560" alt="video-podcast-maker-lite 流程图：选题、项目发现、写稿与用户审稿关、读音预检、TTS（edge-tts / Azure）产出 wav/srt/timing.json/cues.json、画面合成、静帧检查、Studio 审阅关、渲染、交付">
 </p>
 
 1. **脚本**：按 `[SECTION:name]` 分节写 `podcast.txt`，遵循口语化写稿规则；写完必须先过审稿关，才能合成语音。
-2. **TTS**：`scripts/tts.py` 逐节调用 Azure 合成再拼接，输出 `podcast_audio.wav`、按标点断句的 `podcast_audio.srt`、`timing.json` 和 `cues.json`。读音层把数字、版本号、缩写转成中文读法，字幕仍显示原文。
+2. **TTS**：`scripts/tts.py` 默认用 `edge-tts`（免费、免 Key），也可加 `--backend azure` 走 Azure 官方 SDK；逐节合成并拼接为 24kHz 单声道 WAV，输出 `podcast_audio.wav`、按标点断句的 `podcast_audio.srt`、`timing.json` 和 `cues.json`。读音层把数字、版本号、缩写和多音字转成正确中文读法，字幕仍显示原文。
 3. **画面**：每期一个 Remotion 组件，时间轴以音频为准（读 `timing.json`），元素入场对齐 `cues.json` 里的字幕。
 4. **静帧检查和预览**：每节出一张静帧，再在 Studio 里人工确认，确认后才渲染。
 5. **渲染**出 MP4；背景音乐和交付物（封面、发布信息）按需添加。
@@ -36,9 +36,9 @@ skill 设置了 `disable-model-invocation: true`，需要显式调用（`/video-
 
 ## 📋 依赖
 
-- Python 3.10+，`pip3 install azure-cognitiveservices-speech`
-- 环境变量 `AZURE_SPEECH_KEY` 和 `AZURE_SPEECH_REGION`
+- Python 3.10+，`pip3 install -U "edge-tts>=7.4.2"`（默认后端，无需 API Key）
 - ffmpeg、Node 18+，以及一个 Remotion 项目
+- 可选 Azure 后端（`--backend azure`）：`pip3 install azure-cognitiveservices-speech`，并配置环境变量 `AZURE_SPEECH_KEY` 和 `AZURE_SPEECH_REGION`
 
 ## 📁 目录
 
@@ -52,7 +52,7 @@ skills/video-podcast-maker-lite/
 │   ├── subtitles.md         # 字幕断句约定、cues.json
 │   ├── packaging.md         # 选题角度、开场钩子、标题、封面
 │   └── bgm.md               # 可选背景音乐
-└── scripts/tts.py           # Azure SSML TTS
+└── scripts/tts.py           # edge-tts（默认）/ Azure SSML TTS
 skills/video-director/       # 可选：用镜头表替代 lite 的 Step 3
 ├── SKILL.md                 # 镜头语法、D1-D6 流程、排版规则
 ├── references/
